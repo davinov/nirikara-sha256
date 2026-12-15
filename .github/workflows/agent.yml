@@ -80,7 +80,7 @@ jobs:
               it is not an architectural change (no new crate, no change to the shared core or to how modules work together),
               and it is low risk (not lock, polkit, passwords or other security code, no CI or workflow change, no new dependency).
               For example: a bug fix, a typo, a new module, a new setting in an existing module. Say in the comment that you start.
-            - "Ready": the plan is clear, but it needs the owner's go ("@claude go").
+            - "Needs approval": the plan is clear, but it needs the owner's go ("@claude go").
             Use:
               gh api -X POST repos/${{ github.repository }}/issues/${{ github.event.issue.number }}/issue-field-values -H "X-GitHub-Api-Version: 2026-03-10" -F 'issue_field_values[][field_id]=51428703' -f 'issue_field_values[][value]=<the value>'
       - id: stage
