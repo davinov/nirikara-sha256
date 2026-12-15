@@ -1,0 +1,4 @@
+/* The mirror page: a title, two rows of outputs, and a button. */
+.mirror-page .mirror-output {
+  padding: 6px 14px;
+}
