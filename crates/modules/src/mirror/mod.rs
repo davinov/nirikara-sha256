@@ -3,11 +3,11 @@
 //! outputs or more) and the `mirror` action open the page. Windows are not
 //! supported yet: niri only gives outputs to `wl-mirror`.
 
-use gtk::prelude::*;
+use adw::prelude::*;
 use gtk::{gio, glib};
 use nirikara_core::module::Page;
 use nirikara_core::niri::NiriState;
-use nirikara_core::{Ctx, Module, Observable, Registry, Shell, cmd, css, widgets};
+use nirikara_core::{Ctx, Module, Observable, Registry, Shell, cmd, widgets};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -81,7 +81,6 @@ fn available() -> bool {
 }
 
 fn start(shell: &Rc<Shell>, reg: &mut Registry) {
-    reg.css(css!("mirror/style.css"));
     let mirror = Rc::new(Mirror { active: Observable::new(None), proc: RefCell::new(None) });
     let m = mirror.clone();
     nirikara_core::on_drop(move || m.stop());
@@ -103,10 +102,16 @@ fn start(shell: &Rc<Shell>, reg: &mut Registry) {
         m.active.subscribe(move |a| {
             i.set_visible(a.is_some());
             if let Some(a) = a {
-                i.set_tooltip_text(Some(&format!("Mirroring {} on {}", a.source, a.target)));
+                i.set_tooltip_text(Some(&format!("Mirroring {} on {}", title(&a.source), title(&a.target))));
             }
         });
         icon.upcast()
+    });
+    let m = mirror.clone();
+    reg.gallery_story("Mirror: running", move |i| {
+        m.stop();
+        m.start("eDP-1", "HDMI-A-1");
+        i.show(PAGE)
     });
     let (m, sh) = (mirror, Rc::downgrade(shell));
     reg.page(PAGE, true, move |ctx| {
@@ -116,10 +121,29 @@ fn start(shell: &Rc<Shell>, reg: &mut Registry) {
     reg.gallery_story("Mirror", |i| i.show(PAGE));
 }
 
-/// What the page shows: while a mirror runs, a Stop button. Otherwise two rows
-/// of outputs (what to show, where) and a Start button.
+/// What a user knows an output by: the model of the screen. A laptop panel
+/// has no useful model, so it is "Built-in display". The connector (`eDP-1`)
+/// stays as the subtitle.
+fn title(connector: &str) -> String {
+    let internal = ["eDP", "LVDS", "DSI"].iter().any(|p| connector.starts_with(p));
+    if internal {
+        return "Built-in display".into();
+    }
+    let model = gtk::gdk::Display::default().and_then(|d| {
+        let monitors = d.monitors();
+        (0..monitors.n_items()).filter_map(|i| monitors.item(i).and_downcast::<gtk::gdk::Monitor>()).find(|m| m.connector().as_deref() == Some(connector)).and_then(|m| m.model())
+    });
+    // Some screens report a raw id like "0x1234".
+    match model {
+        Some(m) if !m.is_empty() && !m.starts_with("0x") => m.to_string(),
+        _ => "External display".into(),
+    }
+}
+
+/// What the page shows: while a mirror runs, what it shows and a Stop button.
+/// Otherwise two lists of outputs (what to show, where) and a Start button.
 fn page(shell: &Rc<Shell>, mirror: &Rc<Mirror>, ctx: &Ctx) -> gtk::Box {
-    let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).css_classes(["island-page", "panel", "mirror-page"]).build();
+    let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).css_classes(["island-page", "panel", "mirror-page"]).build();
     // The picks live as long as the page. The target is cleared when it equals the source.
     let source: Rc<RefCell<Option<String>>> = Rc::default();
     let target: Rc<RefCell<Option<String>>> = Rc::default();
@@ -130,12 +154,14 @@ fn page(shell: &Rc<Shell>, mirror: &Rc<Mirror>, ctx: &Ctx) -> gtk::Box {
         let (source, target, redraw) = (source.clone(), target.clone(), redraw.clone());
         move || {
             widgets::clear(&root);
-            let title = gtk::Label::builder().label("Mirror").xalign(0.0).css_classes(["title-4"]).build();
-            root.append(&title);
+            root.append(&gtk::Label::builder().label("Mirror").xalign(0.0).css_classes(["title-4"]).margin_bottom(4).build());
             if let Some(a) = mirror.active.get() {
-                let text = format!("Showing {} on {}", a.source, a.target);
-                root.append(&gtk::Label::builder().label(text).xalign(0.0).build());
-                let stop = gtk::Button::builder().label("Stop").css_classes(["pill", "destructive-action"]).halign(gtk::Align::Start).build();
+                let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
+                let row = adw::ActionRow::builder().title(glib::markup_escape_text(&title(&a.source))).subtitle(format!("Shown full screen on {}", glib::markup_escape_text(&title(&a.target)))).build();
+                row.add_prefix(&gtk::Image::from_icon_name(ICON));
+                list.append(&row);
+                root.append(&list);
+                let stop = gtk::Button::builder().label("Stop").css_classes(["pill", "destructive-action"]).halign(gtk::Align::Center).margin_top(6).build();
                 let (m, ctx) = (mirror.clone(), ctx.clone());
                 stop.connect_clicked(move |_| {
                     m.stop();
@@ -158,16 +184,17 @@ fn page(shell: &Rc<Shell>, mirror: &Rc<Mirror>, ctx: &Ctx) -> gtk::Box {
             *target.borrow_mut() = dst.clone();
 
             let choice = |caption: &str, options: Vec<&String>, picked: &Option<String>, slot: Rc<RefCell<Option<String>>>| {
-                root.append(&gtk::Label::builder().label(caption).xalign(0.0).css_classes(["caption"]).build());
-                let row = gtk::Box::builder().spacing(6).build();
-                let mut first: Option<gtk::ToggleButton> = None;
+                root.append(&gtk::Label::builder().label(caption).xalign(0.0).css_classes(["heading"]).margin_top(4).build());
+                let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
                 for name in options {
-                    let b = gtk::ToggleButton::builder().label(name.as_str()).css_classes(["mirror-output"]).active(picked.as_ref() == Some(name)).build();
-                    b.set_group(first.as_ref());
-                    first.get_or_insert_with(|| b.clone());
+                    let row = adw::ActionRow::builder().title(glib::markup_escape_text(&title(name))).subtitle(glib::markup_escape_text(name)).activatable(true).build();
+                    row.add_prefix(&gtk::Image::from_icon_name("video-display-symbolic"));
+                    let check = gtk::Image::from_icon_name("object-select-symbolic");
+                    check.set_visible(picked.as_ref() == Some(name));
+                    row.add_suffix(&check);
                     let (slot, name, redraw) = (slot.clone(), name.clone(), redraw.clone());
-                    b.connect_toggled(move |b| {
-                        if b.is_active() && slot.borrow().as_ref() != Some(&name) {
+                    row.connect_activated(move |_| {
+                        if slot.borrow().as_ref() != Some(&name) {
                             *slot.borrow_mut() = Some(name.clone());
                             // The target list depends on the source.
                             let f = redraw.borrow().clone();
@@ -176,14 +203,14 @@ fn page(shell: &Rc<Shell>, mirror: &Rc<Mirror>, ctx: &Ctx) -> gtk::Box {
                             }
                         }
                     });
-                    row.append(&b);
+                    list.append(&row);
                 }
-                root.append(&row);
+                root.append(&list);
             };
             choice("Show", all.iter().collect(), &src, source.clone());
             choice("On", others, &dst, target.clone());
 
-            let go = gtk::Button::builder().label("Start").css_classes(["pill", "suggested-action"]).halign(gtk::Align::Start).sensitive(src.is_some() && dst.is_some()).build();
+            let go = gtk::Button::builder().label("Start").css_classes(["pill", "suggested-action"]).halign(gtk::Align::Center).margin_top(6).sensitive(src.is_some() && dst.is_some()).build();
             let (m, ctx, source, target) = (mirror.clone(), ctx.clone(), source.clone(), target.clone());
             go.connect_clicked(move |_| {
                 if let (Some(s), Some(t)) = (source.borrow().clone(), target.borrow().clone()) {
